@@ -6445,7 +6445,8 @@
     case MODE_FLOAT:
     {
       union real_extract u;
-      bcopy ((char *) &CONST_DOUBLE_LOW (operands[0]), (char *) &u, sizeof u);
+      for (int i = 0; i < sizeof (REAL_VALUE_TYPE) / sizeof (HOST_WIDE_INT); i++)
+        u.i[i] = XWINT(operands[0], 2 + i);
       assemble_real (u.d, GET_MODE (operands[0]));
       break;
     }
@@ -6467,7 +6468,8 @@
     case MODE_FLOAT:
     {
       union real_extract u;
-      bcopy ((char *) &CONST_DOUBLE_LOW (operands[0]), (char *) &u, sizeof u);
+      for (int i = 0; i < sizeof (REAL_VALUE_TYPE) / sizeof (HOST_WIDE_INT); i++)
+        u.i[i] = XWINT(operands[0], 2 + i);
       assemble_real (u.d, GET_MODE (operands[0]));
       break;
     }
