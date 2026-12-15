@@ -47,40 +47,119 @@ jobs:
           name: agbcc.tar.gz
           path: agbcc.tar.gz
 
+  # Run arm64 and x86_64 on separate runners
   build-macos:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          # Last Intel runner; GitHub retires it in Aug 2027
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
     steps:
 
       - name: Checkout
         uses: actions/checkout@main
 
       - name: Install deps
-        run: |
-          brew install arm-none-eabi-binutils
-          brew install arm-none-eabi-gcc
+        run: brew install arm-none-eabi-binutils
 
       - name: Compile
         run: sh build.sh
 
+      - name: Compile test files
+        shell: bash
+        run: |
+          mkdir check
+          cc -E -P -undef -nostdinc -I ginclude -o check/fp-bit.i libgcc/fp-bit.c
+          cc -E -P -undef -nostdinc -I ginclude -DL_floatdidf -o check/floatdidf.i libgcc/libgcc2.c
+          cc -E -P -undef -nostdinc -I ginclude -DL_fixunsdfdi -o check/fixunsdfdi.i libgcc/libgcc2.c
+          for c in agbcc old_agbcc agbcc_arm; do
+            # only agbcc_arm needs -quiet; the others refuse it
+            q=
+            if [ $c = agbcc_arm ]; then q=-quiet; fi
+            for i in fp-bit floatdidf fixunsdfdi; do
+              ./$c $q -O2 check/$i.i -o check/$c-$i.s
+              arm-none-eabi-as -mcpu=arm7tdmi -o check/$c-$i.o check/$c-$i.s
+            done
+          done
+
+      - name: Upload test files
+        uses: actions/upload-artifact@main
+        with:
+          name: check-${{ matrix.arch }}
+          path: check/*.o
+
+      # No point in running the following steps if we are not deploying
+      # See https://github.com/actions/runner/issues/1395 for why fromJSON() is needed
+      - name: Install to temp dir
+        if: fromJSON(env.IS_DEPLOY)
+        shell: bash
+        run: |
+          mkdir TEMPDIR
+          sh install.sh TEMPDIR
+
+      - name: Create release archive
+        if: fromJSON(env.IS_DEPLOY)
+        shell: bash
+        run: tar -C TEMPDIR/tools/agbcc -czf agbcc-macos-${{ matrix.arch }}.tar.gz bin include lib
+
+      - name: Upload archive
+        uses: actions/upload-artifact@main
+        if: fromJSON(env.IS_DEPLOY)
+        with:
+          name: agbcc-macos-${{ matrix.arch }}.tar.gz
+          path: agbcc-macos-${{ matrix.arch }}.tar.gz
+
+  # Runs when both macOS are built; a failure shows in CI but doesn't stop a release
+  compare-macos:
+    runs-on: ubuntu-latest
+    needs: build-macos
+    steps:
+
+      - name: Download arm64 test files
+        uses: actions/download-artifact@main
+        with:
+          name: check-arm64
+          path: arm64
+
+      - name: Download x86_64 test files
+        uses: actions/download-artifact@main
+        with:
+          name: check-x86_64
+          path: x86_64
+
+      # Compare object files, not assembly: agbcc_arm's comments may differ
+      - name: Check both give the same code
+        run: |
+          for f in arm64/*.o; do
+            cmp $f x86_64/${f##*/}
+          done
+
+  # Publishes all built archives, failed builds are ignored
   deploy:
     runs-on: ubuntu-latest
-    needs: build-linux
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    needs: [build-linux, build-macos]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     permissions:
       contents: write
     steps:
 
-      - name: Download archive
+      - name: Download archives
         uses: actions/download-artifact@main
         with:
-          name: agbcc.tar.gz
+          pattern: agbcc*.tar.gz
+          merge-multiple: true
 
       - name: Update release
         uses: ncipollo/release-action@v1
         with:
           allowUpdates: true
           artifactErrorsFailBuild: true
-          artifacts: agbcc.tar.gz
+          artifacts: agbcc*.tar.gz
           commit: ${{ github.sha }}
           makeLatest: true
           tag: release
